@@ -1,5 +1,10 @@
 # Isolation model, verification and open security findings
 
+> **Scope:** this document preserves the original bubblewrap isolation model and its
+> findings. New runtime images default to Strands Box; its configuration, validation
+> evidence and remaining risks are described in [HERMES_BOX_MIGRATION.md](HERMES_BOX_MIGRATION.md).
+> Neither a new image nor local tests imply that the production runtime was redeployed.
+
 This is a sample repository, not a production-ready or formally audited security boundary. We
 disclose its known limitations on purpose, so that adopters can assess the implementation
 accurately. Do not treat an open finding as mitigated. Do not deploy this sample unchanged where a
@@ -118,6 +123,12 @@ write agent B, then read agent A. It stops each session, and writes the evidence
 Run it with `npm run deploy:probe` and `uv run python scripts/probe_runtime.py` (see the
 [README](../README.md#validate-and-deploy-the-probe)). A local Docker run is not a substitute:
 Docker Desktop commonly blocks nested namespaces.
+
+A separate, opt-in [Strands Box feasibility probe](BOX_PROBE.md) is also available.
+It does not replace this bubblewrap evidence or close the open findings below;
+the candidate ran on AgentCore on 2026-11-18 and passed the core isolation/persistence
+checks, but its nested-user-namespace parity check failed. See the linked results
+and remaining qualification limits before treating it as a replacement.
 
 **What the probe does not test:**
 

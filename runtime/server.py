@@ -1,3 +1,7 @@
+from runtime import profiling
+
+profiling.start()  # Before framework/SDK imports; explicitly opt-in.
+
 import asyncio
 import fcntl
 import json
@@ -20,9 +24,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from common.execution import ExecutionMode, execution_mode
 from common.runs import LostOwnership, public_run, run_store
 from common.security import Tokens, directory
-from runtime import telemetry
+from runtime import box_sandbox, telemetry
 from runtime.adapter import load_adapter, load_lifecycle
-from runtime.broker import start_brokers
+from runtime.broker import start_brokers, start_model_broker
 
 ROOT = Path(os.environ.get('AGENT_ROOT', '/mnt/agents'))
 EXECUTION_DEADLINE_SECONDS = 60 * 60
@@ -32,6 +36,18 @@ busy = False
 worker = None
 run_tasks = set()
 logger = logging.getLogger(__name__)
+bedrock = None
+
+
+def model_client():
+    """Resolve refreshable credentials after real invocation, never during warmup."""
+    global bedrock
+    if bedrock is None:
+        bedrock = boto3.client(
+            'bedrock-runtime', region_name=os.environ.get('AWS_REGION'),
+            config=Config(retries={'mode': 'adaptive', 'total_max_attempts': 2},
+                          connect_timeout=10, read_timeout=120))
+    return bedrock
 
 
 class Invocation(BaseModel):
@@ -95,6 +111,17 @@ class PersistentWorker:
     async def start(cls, sub, conversation_id, security_test_mode,
                     input_limit_value, input_limit_unit, max_output_tokens,
                     workspace_fd, control_fd, session_context=None):
+        backend = os.environ.get('AGENT_SANDBOX', 'box')
+        if backend == 'box':
+            with telemetry.phase('agentcore.worker.bootstrap') as span:
+                instance = await cls.start_box(sub, conversation_id, security_test_mode,
+                                               input_limit_value, input_limit_unit, max_output_tokens,
+                                               workspace_fd, control_fd, session_context)
+                span.set_attribute('agentcore.worker.sandbox', 'box')
+                span.set_attribute('agentcore.worker.startup_ms', instance.startup_seconds * 1000)
+                return instance
+        if backend != 'bubblewrap':
+            raise ValueError('Unsupported agent sandbox')
         adapter = load_adapter()
         lifecycle = load_lifecycle(adapter)
         session_context = session_context or {}
@@ -114,7 +141,7 @@ class PersistentWorker:
             raise
         with telemetry.phase('agentcore.brokers.start'):
             servers = start_brokers(
-                broker, bedrock, os.environ['BEDROCK_MODEL_ID'], os.environ['MODEL_ALIAS'],
+                broker, model_client(), os.environ['BEDROCK_MODEL_ID'], os.environ['MODEL_ALIAS'],
                 max_output_tokens)
         try:
             with telemetry.phase('agentcore.mounts.prepare'):
@@ -136,6 +163,9 @@ class PersistentWorker:
             '--ro-bind', '/app/runtime/__init__.py', '/app/runtime/__init__.py',
             '--ro-bind', '/app/runtime/worker.py', '/app/runtime/worker.py',
             '--ro-bind', '/app/runtime/contract.py', '/app/runtime/contract.py',
+            '--ro-bind', '/app/runtime/profiling.py', '/app/runtime/profiling.py',
+            '--ro-bind', '/app/runtime/vendor/__init__.py', '/app/runtime/vendor/__init__.py',
+            '--ro-bind', '/app/runtime/vendor/snapprofile.py', '/app/runtime/vendor/snapprofile.py',
             '--ro-bind', str(adapter.source), '/app/adapter',
             '--dir', '/workspace', '--dir', '/shared',
             '--bind', f'/proc/self/fd/{shared_workspace}', '/workspace/workspace',
@@ -149,6 +179,8 @@ class PersistentWorker:
             '--setenv', 'INPUT_LIMIT_VALUE', str(input_limit_value),
             '--setenv', 'INPUT_LIMIT_UNIT', input_limit_unit,
             '--setenv', 'MAX_OUTPUT_TOKENS', str(max_output_tokens),
+            '--setenv', 'SNAPPROFILE', os.environ.get('SNAPPROFILE', '0'),
+            '--setenv', 'SNAPPROFILE_INVOCATIONS', os.environ.get('SNAPPROFILE_INVOCATIONS', '2'),
             '--setenv', 'HTTP_PROXY', 'http://127.0.0.1:9002',
             '--setenv', 'HTTPS_PROXY', 'http://127.0.0.1:9002',
             '--setenv', 'NO_PROXY', '127.0.0.1,localhost',
@@ -168,7 +200,8 @@ class PersistentWorker:
                     # The fixed bwrap command uses explicit argument positions and no shell.
                     process = await asyncio.create_subprocess_exec(  # nosemgrep: python.lang.security.audit.dangerous-asyncio-create-exec-audit.dangerous-asyncio-create-exec-audit, python.lang.security.audit.dangerous-asyncio-create-exec-tainted-env-args.dangerous-asyncio-create-exec-tainted-env-args
                         *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                        stderr=None if os.environ.get('WORKER_DEBUG') == '1' else asyncio.subprocess.DEVNULL,
+                        stderr=None if os.environ.get('WORKER_DEBUG') == '1'
+                        or os.environ.get('SNAPPROFILE') == '1' else asyncio.subprocess.DEVNULL,
                         pass_fds=(shared_workspace, shared_skills, shared_agent), limit=256 * 1024,
                     )
                 instance = cls(sub, conversation_id, security_test_mode,
@@ -199,6 +232,67 @@ class PersistentWorker:
             os.close(shared_workspace)
             os.close(shared_skills)
             os.close(shared_agent)
+
+    @classmethod
+    async def start_box(cls, sub, conversation_id, security_test_mode,
+                        input_limit_value, input_limit_unit, max_output_tokens,
+                        workspace_fd, control_fd, session_context=None):
+        adapter = load_adapter()
+        lifecycle = load_lifecycle(adapter)
+        temporary = tempfile.TemporaryDirectory(prefix='agent-session-')
+        local = Path(temporary.name).resolve()
+        state = local / 'state'
+        state.mkdir(mode=0o700)
+        servers, descriptors = [], ()
+        process = None
+        started = time.monotonic()
+        try:
+            lifecycle.before_start(state, control_fd, conversation_id, session_context or {})
+            descriptors = shared_mounts(workspace_fd, adapter.storage_namespace)
+            expected_root = box_sandbox.verify_directory(ROOT / sub, workspace_fd)
+            paths = (expected_root / 'workspace', expected_root / adapter.storage_namespace / 'skills',
+                     expected_root / adapter.storage_namespace / 'agent')
+            for path, fd in zip(paths, descriptors, strict=True):
+                box_sandbox.verify_directory(path, fd)
+            broker = start_model_broker(model_client(), os.environ['BEDROCK_MODEL_ID'],
+                                        os.environ['MODEL_ALIAS'], max_output_tokens)
+            servers.append(broker)
+            environment = {
+                'CONVERSATION_ID': conversation_id, 'MODEL_ALIAS': os.environ['MODEL_ALIAS'],
+                'INPUT_LIMIT_VALUE': str(input_limit_value), 'INPUT_LIMIT_UNIT': input_limit_unit,
+                'MAX_OUTPUT_TOKENS': str(max_output_tokens),
+                'SNAPPROFILE': os.environ.get('SNAPPROFILE', '0'),
+                'SNAPPROFILE_INVOCATIONS': os.environ.get('SNAPPROFILE_INVOCATIONS', '2'),
+            }
+            if security_test_mode:
+                environment['SECURITY_TEST_MODE'] = 'true'
+            command = box_sandbox.prepare(local, state, adapter, paths, broker.server_port, environment)
+            process = await asyncio.create_subprocess_exec(
+                *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=None if os.environ.get('WORKER_DEBUG') == '1' or environment['SNAPPROFILE'] == '1'
+                else asyncio.subprocess.DEVNULL, close_fds=True, limit=256 * 1024)
+            ready = json.loads(await asyncio.wait_for(process.stdout.readline(), timeout=60))
+            if ready.get('type') != 'ready':
+                raise RuntimeError('Box worker did not become ready')
+            instance = cls(sub, conversation_id, security_test_mode, input_limit_value,
+                           input_limit_unit, max_output_tokens, temporary, state, servers, process)
+            instance.adapter_state = (session_context or {}).get('adapter_state')
+            instance.lifecycle, instance.adapter = lifecycle, adapter
+            instance.sandbox = 'box'
+            instance.startup_seconds = time.monotonic() - started
+            instance.startup_timings = ready.get('startup_timings', [])
+            return instance
+        except BaseException:
+            if process is not None and process.returncode is None:
+                await box_sandbox.terminate(process)
+            for broker in servers:
+                broker.shutdown()
+                broker.server_close()
+            temporary.cleanup()
+            raise
+        finally:
+            for fd in descriptors:
+                os.close(fd)
 
     @property
     def alive(self):
@@ -264,8 +358,11 @@ class PersistentWorker:
             try:
                 await asyncio.wait_for(self.process.wait(), timeout=10)
             except TimeoutError:
-                self.process.kill()
-                await self.process.wait()
+                if getattr(self, 'sandbox', None) == 'box':
+                    await box_sandbox.terminate(self.process)
+                else:
+                    self.process.kill()
+                    await self.process.wait()
         await asyncio.to_thread(self._cleanup)
 
     def _cleanup(self):
@@ -278,24 +375,25 @@ class PersistentWorker:
 @asynccontextmanager
 async def lifespan(_app):
     global verifier, bedrock, worker_lock
+    if os.environ.get('AGENT_SANDBOX', 'box') not in ('box', 'bubblewrap'):
+        raise RuntimeError('Unsupported agent sandbox')
     load_adapter()  # Fail startup on a missing/unsupported deployment contract.
     telemetry.configure()
     verifier = Tokens(
         os.environ['COGNITO_ISSUER'], os.environ['AGENT_CLIENT_ID'], 'access', 'Agents')
-    bedrock = boto3.client(
-        'bedrock-runtime', region_name=os.environ.get('AWS_REGION'),
-        config=Config(retries={'mode': 'adaptive', 'total_max_attempts': 2},
-                      connect_timeout=10, read_timeout=120),
-    )
+    bedrock = None
     worker_lock = asyncio.Lock()
-    # This preflight uses a fixed bwrap command with no shell or external input.
-    process = await asyncio.create_subprocess_exec(  # nosemgrep: python.lang.security.audit.dangerous-asyncio-create-exec-audit.dangerous-asyncio-create-exec-audit
-        'bwrap', '--unshare-all', '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
-        '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib',
-        '--proc', '/proc', '--dev', '/dev', '/usr/bin/true',
-    )
-    if await process.wait() != 0:
-        raise RuntimeError('Required sandbox namespaces are unavailable')
+    if os.environ.get('AGENT_SANDBOX', 'box') == 'box':
+        from runtime.warmup import prepare_runtime
+        await prepare_runtime()
+    else:
+        # Explicit rollback backend only; never selected after a Box failure.
+        process = await asyncio.create_subprocess_exec(
+            'bwrap', '--unshare-all', '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
+            '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib',
+            '--proc', '/proc', '--dev', '/dev', '/usr/bin/true')
+        if await process.wait() != 0:
+            raise RuntimeError('Required sandbox namespaces are unavailable')
     try:
         yield
     finally:
@@ -434,6 +532,7 @@ async def produce_run(store, run, sub, payload, parent_context=None):
         await asyncio.to_thread(telemetry.flush)
 
 
+@profiling.invocation
 async def _produce_run(store, run, sub, payload):
     """Independent producer: request cancellation cannot cancel an accepted turn."""
     global busy
@@ -519,6 +618,7 @@ async def _produce_run(store, run, sub, payload):
         busy = False
 
 
+@profiling.invocation
 async def execute(sub: str, payload: Invocation, reserved: bool = False,
                   session_context=None, finalize=None):
     global busy

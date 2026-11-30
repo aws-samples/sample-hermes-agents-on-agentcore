@@ -1,5 +1,11 @@
 # Sandboxed agents on AgentCore
 
+> **Hermes sandbox migration:** new runtime images default to Strands Box. The existing
+> deployed Hermes runtime is not changed until it is explicitly rolled out. See
+> [the migration and cold-start guide](docs/HERMES_BOX_MIGRATION.md) for networking,
+> rollback, `snapprofile` diagnostics and opt-in V2 warming. Historical bubblewrap
+> details below describe the retained `agentSandbox=bubblewrap` rollback backend.
+
 **A multi-tenant platform for persistent, tool-using AI agents. One AgentCore Runtime serves
 every tenant's agent, and each agent runs real code in its own sandbox, with its own files and no
 credentials. You deploy the whole thing with one CDK command.**

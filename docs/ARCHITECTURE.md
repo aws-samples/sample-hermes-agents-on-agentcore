@@ -1,5 +1,10 @@
 # Solution architecture
 
+> The new runtime image replaces the inner bubblewrap boundary with Strands Box;
+> the portal, identity, durable-run and storage architecture is unchanged. Diagrams
+> below retain the legacy sandbox labels. See the [Box migration guide](HERMES_BOX_MIGRATION.md)
+> for the new inner boundary and the separate production-rollout status.
+
 This is the starting point for the documentation. It explains what the solution does, which AWS
 components it uses, how one chat message moves through the system, and where each piece of state
 is stored. The other documents go deeper into individual parts:

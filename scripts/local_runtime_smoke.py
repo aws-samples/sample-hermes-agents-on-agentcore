@@ -15,6 +15,9 @@ from runtime import server
 
 
 class FakeBedrock:
+    def __init__(self, command='test "$SECURITY_TEST_MODE" = true && printf sandbox-canary > proof.txt'):
+        self.command = command
+
     def invoke_model(self, **kwargs):
         body = json.loads(kwargs['body'])
         assert body['anthropic_version'] == 'bedrock-2023-05-31'
@@ -25,7 +28,7 @@ class FakeBedrock:
                         for message in body['messages'])
         content = [{'type': 'text', 'text': 'Sandbox integration succeeded.'}] if used_tool else [
             {'type': 'tool_use', 'id': 'tool_test', 'name': 'terminal',
-             'input': {'command': 'test "$SECURITY_TEST_MODE" = true && printf sandbox-canary > proof.txt'}},
+              'input': {'command': self.command}},
         ]
         return {'body': io.BytesIO(json.dumps({
             'id': 'msg_test', 'type': 'message', 'role': 'assistant', 'model': 'claude-sonnet-4-6',

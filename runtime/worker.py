@@ -104,7 +104,12 @@ def secure_process():
             except OSError:
                 if os.path.exists(f'/proc/self/fd/{fd}'):
                     raise
-    restrict_syscalls()
+    if os.environ.get('SANDBOX_BACKEND') == 'box':
+        status = dict(line.split(':', 1) for line in Path('/proc/self/status').read_text().splitlines())
+        if status['NoNewPrivs'].strip() != '1' or int(status['CapEff'].strip(), 16):
+            raise RuntimeError('Box workload is missing required privilege restrictions')
+    else:
+        restrict_syscalls()
 
 
 def start_bridges():
@@ -122,7 +127,8 @@ def load_factory():
     return Adapter
 
 
-def serve(factory, config, source, output, startup, input_limit_value=0, input_limit_unit='tokens'):
+def serve(factory, config, source, output, startup, input_limit_value=0, input_limit_unit='tokens',
+          profile=None):
     """Run the adapter contract on streams; process isolation is established by main()."""
     output_lock = threading.Lock()
     request_context = {'id': None}
@@ -140,7 +146,8 @@ def serve(factory, config, source, output, startup, input_limit_value=0, input_l
         emit(kind, **fields)
 
     with startup.measure('agent_init'):
-        agent = factory(config, agent_event)
+        agent = (profile.invocation(factory) if profile else factory)(config, agent_event)
+    run_turn = profile.invocation(agent.run) if profile else agent.run
     try:
         emit('ready', pid=os.getpid(), worker_instance_id=worker_instance_id,
              startup_timings=startup.records)
@@ -164,7 +171,7 @@ def serve(factory, config, source, output, startup, input_limit_value=0, input_l
                                   f'{input_limit_value} {input_limit_unit}'))
                     continue
             try:
-                result = agent.run(request['message'])
+                result = run_turn(request['message'])
                 common = {'text': result.text, 'pid': os.getpid(),
                           'worker_instance_id': worker_instance_id}
                 if result.completed:
@@ -184,15 +191,40 @@ def main():
         secure_process()
     output = sys.stdout
     sys.stdout = sys.stderr
-    with startup.measure('bridges'):
-        start_bridges()
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from runtime import profiling
+    profile = profiling.start()
+    if os.environ.get('SANDBOX_BACKEND') != 'box':
+        with startup.measure('bridges'):
+            start_bridges()
     with startup.measure('adapter_imports'):
         factory = load_factory()
         from runtime.contract import AgentConfig
+    if os.environ.get('WORKER_WARMUP') in ('1', 'preflight'):
+        # Import-only warmup: no agent constructor, identity, database, broker or EFS.
+        state = Path(os.environ['AGENT_STATE'])
+        os.environ['HERMES_HOME'] = str(state)
+        extra_files = []
+        if os.environ['WORKER_WARMUP'] == '1' and hasattr(factory, 'preload'):
+            extra_files = factory.preload() or []
+        files = set(extra_files)
+        for module in tuple(sys.modules.values()):
+            for name in ('__file__', '__cached__'):
+                value = getattr(module, name, None)
+                if isinstance(value, str) and value.startswith(('/opt/', '/usr/local/lib/', '/app/')):
+                    files.add(value)
+        output.write(json.dumps({'type': 'warmup', 'files': sorted(files)}) + '\n')
+        output.flush()
+        return
     config = AgentConfig(os.environ['CONVERSATION_ID'], os.environ['MODEL_ALIAS'],
-                         int(os.environ['MAX_OUTPUT_TOKENS']))
+                         int(os.environ['MAX_OUTPUT_TOKENS']),
+                         state=Path(os.environ.get('AGENT_STATE', '/state')),
+                         workspace=Path(os.environ.get('AGENT_WORKSPACE', '/workspace/workspace')),
+                         shared_agent=Path(os.environ.get('AGENT_SHARED_AGENT', '/shared/agent')),
+                         shared_skills=Path(os.environ.get('AGENT_SHARED_SKILLS', '/shared/skills')),
+                         model_url=os.environ.get('AGENT_MODEL_URL', 'http://127.0.0.1:9001'))
     serve(factory, config, sys.stdin, output, startup,
-          int(os.environ['INPUT_LIMIT_VALUE']), os.environ['INPUT_LIMIT_UNIT'])
+          int(os.environ['INPUT_LIMIT_VALUE']), os.environ['INPUT_LIMIT_UNIT'], profile=profile)
 
 
 if __name__ == '__main__':

@@ -98,6 +98,7 @@ def test_ticket_cannot_cross_human_ownership_even_with_shared_team(durable):
 
 
 def test_sandbox_shares_workspace_skills_and_agent_memory_not_private_hermes_home(tmp_path, monkeypatch):
+    monkeypatch.setenv('AGENT_SANDBOX', 'bubblewrap')
     import asyncio
     root = tmp_path / 'agent'
     (root / 'workspace').mkdir(parents=True)
@@ -136,5 +137,7 @@ def test_sandbox_shares_workspace_skills_and_agent_memory_not_private_hermes_hom
         assert any(args[i + 2] == '/shared/skills/.usage.json'
                    for i, arg in enumerate(args) if arg == '--ro-bind')
         assert not (worker.state / 'logs' / 'agent.log').exists()
+        for path in ('/app/runtime/profiling.py', '/app/runtime/vendor/snapprofile.py'):
+            assert any(args[i + 2] == path for i, arg in enumerate(args) if arg == '--ro-bind')
     finally:
         worker._cleanup()

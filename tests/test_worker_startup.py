@@ -86,6 +86,7 @@ def test_duplicate_or_overlapping_worker_reports_are_ignored(startup_spans):
 @pytest.mark.parametrize('report', ['valid', 'absent', 'invalid'])
 def test_startup_emits_supervisor_phases_and_accepts_optional_bounded_ready_timings(
         tmp_path, monkeypatch, startup_spans, report):
+    monkeypatch.setenv('AGENT_SANDBOX', 'bubblewrap')
     agent = tmp_path / 'agent'
     (agent / 'workspace').mkdir(parents=True)
     (agent / 'hermes').mkdir()

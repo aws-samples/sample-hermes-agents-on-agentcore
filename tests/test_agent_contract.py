@@ -106,7 +106,7 @@ def test_bootstrap_secures_process_before_bridges_or_adapter_import(monkeypatch)
     monkeypatch.setattr(worker, 'secure_process', lambda: order.append('security'))
     monkeypatch.setattr(worker, 'start_bridges', lambda: order.append('bridges'))
     monkeypatch.setattr(worker, 'load_factory', lambda: order.append('import') or Adapter)
-    monkeypatch.setattr(worker, 'serve', lambda *args: order.append('serve'))
+    monkeypatch.setattr(worker, 'serve', lambda *args, **kwargs: order.append('serve'))
     monkeypatch.setattr(sys, 'stdout', io.StringIO())
     for key, value in {'CONVERSATION_ID': 'c', 'MODEL_ALIAS': 'm', 'MAX_OUTPUT_TOKENS': '0',
                        'INPUT_LIMIT_VALUE': '0', 'INPUT_LIMIT_UNIT': 'tokens'}.items():
@@ -124,8 +124,23 @@ def test_hermes_home_configuration_lives_in_adapter(tmp_path, monkeypatch):
         configure_home(AgentConfig('c', 'm', state=tmp_path))
         import os
         assert os.environ['HERMES_HOME'] == str(tmp_path)
+        assert os.environ['HERMES_DISABLE_LAZY_INSTALLS'] == '1'
     config = (tmp_path / 'config.yaml').read_text()
     assert 'ledger: false' in config and 'create_dir: /shared/skills' in config
+    assert 'title_generation:\n    enabled: false' in config
+
+
+def test_pinned_model_metadata_avoids_first_turn_network_discovery(tmp_path, monkeypatch):
+    with monkeypatch.context() as scoped:
+        scoped.setattr('os.environ', {})
+        configure_home(AgentConfig('c', 'claude-sonnet-4-6', state=tmp_path))
+    cache = json.loads((tmp_path / 'models_dev_cache.json').read_text())
+    assert cache['anthropic']['models']['claude-sonnet-4-6']['limit']['context'] == 200000
+    (tmp_path / 'models_dev_cache.json').unlink()
+    with monkeypatch.context() as scoped:
+        scoped.setattr('os.environ', {})
+        configure_home(AgentConfig('c', 'custom-model', state=tmp_path))
+    assert not (tmp_path / 'models_dev_cache.json').exists()
 
 
 @pytest.mark.parametrize('field,value', [
@@ -159,6 +174,7 @@ def test_host_lifecycle_is_optional_and_never_imports_sandboxed_agent(tmp_path, 
 def test_framework_free_process_publishes_durable_runs_without_snapshots(
         durable, tmp_path, monkeypatch):
     """Real worker pipes + supervisor + fenced store; replace only bwrap and AWS brokers."""
+    monkeypatch.setenv('AGENT_SANDBOX', 'bubblewrap')
     monkeypatch.setenv('AGENT_ADAPTER_MANIFEST', str(ROOT / 'agents/echo/manifest.json'))
     monkeypatch.setenv('MODEL_ALIAS', 'test')
     monkeypatch.setenv('BEDROCK_MODEL_ID', 'test')
