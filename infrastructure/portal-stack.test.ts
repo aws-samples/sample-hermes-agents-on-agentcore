@@ -46,6 +46,12 @@ test('Box is the default and V2 enables bounded identity-free snapshot warming',
   assert.throws(() => synth({ runtimePlatformVersion: 'unknown' }), /runtimePlatformVersion/);
 });
 
+test('frontend origin access control has an account-global region-specific name', () => {
+  template.hasResourceProperties('AWS::CloudFront::OriginAccessControl', {
+    OriginAccessControlConfig: Match.objectLike({ Name: 'PortalTest-eu-west-1-frontend' }),
+  });
+});
+
 const functions = Object.entries(template.findResources('AWS::Lambda::Function'));
 function handler(name: string) {
   const entry = functions.find(([, resource]) => resource.Properties.Handler === name);

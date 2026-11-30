@@ -258,9 +258,16 @@ export class PortalStack extends Stack {
       // replace the viewer Host with the execute-api origin's Host.
       originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
     };
+    // CloudFront OAC names are account-global. Include the region so the same
+    // stack can be deployed in multiple regions without a name collision.
+    const frontendAccess = new cloudfront.S3OriginAccessControl(this, 'FrontendAccess', {
+      originAccessControlName: `${this.stackName.slice(0, 36)}-${this.region}-frontend`,
+    });
     const distribution = new cloudfront.Distribution(this, 'Portal', {
       defaultRootObject: 'index.html',
-      defaultBehavior: { origin: origins.S3BucketOrigin.withOriginAccessControl(bucket),
+      defaultBehavior: { origin: origins.S3BucketOrigin.withOriginAccessControl(bucket, {
+        originAccessControl: frontendAccess,
+      }),
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS },
       additionalBehaviors: { '/api': apiBehavior, '/api/*': apiBehavior },
     });
