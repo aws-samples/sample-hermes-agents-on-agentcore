@@ -1,0 +1,29 @@
+FROM public.ecr.aws/docker/library/python:3.12.11-slim-bookworm@sha256:519591d6871b7bc437060736b9f7456b8731f1499a57e22e6c285135ae657bf7 AS dependencies
+WORKDIR /build
+COPY requirements.txt .
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+
+FROM dependencies AS box-download
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && curl --fail --show-error --location --retry 3 \
+       https://github.com/strands-agents/box/releases/download/v0.2.3/box-v0.2.3-linux-arm64.tar.gz \
+       --output /build/box.tar.gz \
+    && echo '13ae95e0490bb4b6ba6525bbf719cd2327e690cd3fcbed53b643dd982deb5c67  /build/box.tar.gz' | sha256sum --check - \
+    && mkdir /box && tar -xzf /build/box.tar.gz -C /box \
+    && test -x /box/box && test -x /box/strands-box-contain-trampoline \
+    && test -x /box/strands-box-sock-alias
+
+FROM public.ecr.aws/docker/library/python:3.12.11-slim-bookworm@sha256:519591d6871b7bc437060736b9f7456b8731f1499a57e22e6c285135ae657bf7
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 1000 --create-home app \
+    && mkdir -p /mnt/agents && chown 1000:1000 /mnt/agents
+COPY --from=dependencies /install /usr/local
+COPY --from=box-download /box /opt/strands-box
+RUN /opt/strands-box/box --version
+WORKDIR /app
+COPY . /app/probe
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PROBE_ROOT=/mnt/agents PROBE_SANDBOX=box
+USER 1000:1000
+EXPOSE 8080
+CMD ["uvicorn", "probe.server:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1"]

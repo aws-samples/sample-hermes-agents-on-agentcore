@@ -7,6 +7,7 @@ import {
 import { Construct } from 'constructs';
 
 export interface ProbeStackProps extends StackProps {
+  readonly sandbox?: 'bubblewrap' | 'box';
   readonly vpcId?: string;
   readonly subnetIds?: string[];
 }
@@ -14,6 +15,8 @@ export interface ProbeStackProps extends StackProps {
 export class ProbeStack extends Stack {
   constructor(scope: Construct, id: string, props: ProbeStackProps = {}) {
     super(scope, id, props);
+    const sandbox = props.sandbox ?? 'bubblewrap';
+    if (!['bubblewrap', 'box'].includes(sandbox)) throw new Error('Unknown probe sandbox');
     Tags.of(this).add('Project', 'agent-sandbox-agentcore-portal');
     Tags.of(this).add('Stage', 'isolation-probe');
 
@@ -61,10 +64,11 @@ export class ProbeStack extends Stack {
 
     const image = new assets.DockerImageAsset(this, 'ProbeImage', {
       directory: path.join(__dirname, '..', 'probe'),
+      file: sandbox === 'box' ? 'Dockerfile.box' : 'Dockerfile',
       platform: assets.Platform.LINUX_ARM64,
       exclude: ['__pycache__', '*.pyc'],
     });
-    const runtimeName = 'agent_sandbox_isolation_probe';
+    const runtimeName = sandbox === 'box' ? 'agent_box_isolation_probe' : 'agent_sandbox_isolation_probe';
     const runtimeArnPattern = this.formatArn({
       service: 'bedrock-agentcore', resource: 'runtime',
       resourceName: `${runtimeName}-*`, arnFormat: ArnFormat.SLASH_RESOURCE_NAME,
@@ -100,7 +104,7 @@ export class ProbeStack extends Stack {
       actions: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents',
         'logs:DescribeLogStreams'],
       resources: [this.formatArn({ service: 'logs', resource: 'log-group',
-        resourceName: '/aws/bedrock-agentcore/runtimes/agent_sandbox_isolation_probe-*',
+        resourceName: `/aws/bedrock-agentcore/runtimes/${runtimeName}-*`,
         arnFormat: ArnFormat.COLON_RESOURCE_NAME })],
     }));
 
@@ -133,5 +137,6 @@ export class ProbeStack extends Stack {
     new CfnOutput(this, 'AccessPointArn', { value: accessPoint.accessPointArn });
     new CfnOutput(this, 'VpcId', { value: vpc.vpcId });
     new CfnOutput(this, 'ImageUri', { value: image.imageUri });
+    new CfnOutput(this, 'Sandbox', { value: sandbox });
   }
 }
