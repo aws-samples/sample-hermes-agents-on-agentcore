@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { ArrowLeft, Plus, RefreshCw, Save, ShieldCheck, Trash2, UserPlus, UsersRound } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Checkbox } from '@/components/ui/checkbox';
+import { NativeSelect } from '@/components/ui/native-select';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Badge } from '@/components/ui/badge';
+import { Card } from '@/components/ui/card';
+import { ConfirmationDialog, type Confirmation } from '@/components/ConfirmationDialog';
 
 type Team = { id: string; name: string; created_at: number };
 type ManagedUser = { username: string; sub: string; email: string; team_ids: string[]; enabled: boolean; status: string; admin: boolean; kind: 'human' | 'agent'; agent_id?: string; agent_name?: string; created_by?: string; created_by_email?: string; security_test_mode?: boolean };
@@ -33,6 +42,7 @@ export function AdminPortal({ currentUsername, onClose, onChanged }: {
   const [teamsError, setTeamsError] = useState('');
   const [usersError, setUsersError] = useState('');
   const [pending, setPending] = useState(false);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const pendingAction = useRef(false);
   const teamsRequest = useRef<AbortController | null>(null);
   const usersRequest = useRef<AbortController | null>(null);
@@ -124,65 +134,78 @@ export function AdminPortal({ currentUsername, onClose, onChanged }: {
   }
   function saveUser(user: ManagedUser) {
     const transfer = user.kind === 'agent';
-    if (transfer && !confirm('Transfer this agent? Its shared workspace and skills become accessible to the new team. Conversations remain private to their owners, who must still share the agent’s team.')) return;
-    void run(async () => {
+    const save = () => void run(async () => {
       const updated = await request<ManagedUser>(`/users/${encodeURIComponent(user.username)}`, 'POST', {
         team_ids: user.team_ids, admin: user.admin, enabled: user.enabled, confirm_agent_transfer: transfer,
       });
       // Mutation responses contain live account fields; retain the agent's display metadata.
       edit(user.username, updated);
     }, 'Identity updated.');
+    if (transfer) setConfirmation({
+      title: 'Transfer this agent?', actionLabel: 'Transfer agent', onConfirm: save,
+      returnFocus: document.activeElement as HTMLElement,
+      description: 'Its shared workspace and skills become accessible to the new team. Conversations remain private to their owners, who must still share the agent’s team.',
+    });
+    else save();
   }
   function deleteUser(user: ManagedUser) {
-    if (!confirm(`Delete ${user.email}? Team agents remain.`)) return;
-    void run(async () => {
+    setConfirmation({
+      title: `Delete ${user.email}?`, description: 'This removes the user. Team agents remain.',
+      returnFocus: document.activeElement as HTMLElement,
+      actionLabel: 'Delete user', onConfirm: () => void run(async () => {
       await request(`/users/${encodeURIComponent(user.username)}`, 'DELETE');
       setUsers(items => items.filter(item => item.username !== user.username));
-    }, 'User deleted.');
+      }, 'User deleted.'),
+    });
   }
 
   const loading = tab === 'users' ? usersLoading : teamsLoading;
   const loadError = tab === 'users' ? usersError : teamsError;
   return <section className="admin-portal">
-    <header className="admin-header"><div><button className="back" disabled={pending} onClick={onClose}><ArrowLeft size={16}/> Back to workspace</button><p className="eyebrow">ADMINISTRATION / COGNITO</p><h1>Teams without<br/>security bridges.</h1></div><ShieldCheck size={48}/></header>
-    <nav className="admin-tabs">
-      <button className={tab === 'users' ? 'active' : ''} onClick={() => setTab('users')}>Identities <span>{usersLoading ? '…' : users.length}</span></button>
-      <button className={tab === 'teams' ? 'active' : ''} onClick={() => setTab('teams')}>Teams <span>{teamsLoading ? '…' : teams.length}</span></button>
-      <button className="admin-refresh" disabled={loading || pending} onClick={() => void (tab === 'users' ? loadUsers() : loadTeams())}><RefreshCw size={13}/> Refresh {tab === 'users' ? 'identities' : 'teams'}</button>
-    </nav>
+    <header className="admin-header"><div><Button variant="ghost" size="sm" className="back" disabled={pending} onClick={onClose}><ArrowLeft size={16}/> Back to workspace</Button><p className="eyebrow">ADMINISTRATION / COGNITO</p><h1>Teams without<br/>security bridges.</h1></div><ShieldCheck size={48}/></header>
+    <Tabs value={tab} onValueChange={value => setTab(value as 'users' | 'teams')}>
+    <div className="admin-tabs-bar">
+      <TabsList aria-label="Administration sections">
+        <TabsTrigger value="users">Identities <Badge variant="secondary">{usersLoading ? '…' : users.length}</Badge></TabsTrigger>
+        <TabsTrigger value="teams">Teams <Badge variant="secondary">{teamsLoading ? '…' : teams.length}</Badge></TabsTrigger>
+      </TabsList>
+      <Button variant="outline" size="sm" disabled={loading || pending} onClick={() => void (tab === 'users' ? loadUsers() : loadTeams())}><RefreshCw size={13}/> Refresh {tab === 'users' ? 'identities' : 'teams'}</Button>
+    </div>
     {error && <p className="error" role="alert">{error}</p>}{notice && <p className="notice" role="status">{notice}</p>}
     {loadError && <p className="error" role="alert">{loadError}</p>}
     {tab === 'users' && teamsError && <p className="error" role="alert">Teams could not load: {teamsError}. Retry from the Teams tab.</p>}
     {loading && <p className="notice" role="status">Loading {tab === 'users' ? 'identities' : 'teams'}…</p>}
     {pending && <p className="notice" role="status">Saving changes…</p>}
     <fieldset className="admin-controls" disabled={pending || loading || teamsLoading || !!teamsError || !!loadError}>
-      {tab === 'users' ? <div className="admin-content">
+      <TabsContent value="users"><div className="admin-content">
         <form className="admin-create" onSubmit={invite}>
           <div><UserPlus size={20}/><h2>Invite a teammate</h2><p>Humans can belong to several teams. Cognito emails a temporary password.</p></div>
-          <label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} required placeholder="name@company.com"/></label>
-          <label>Teams<select multiple value={newUserTeams} onChange={event => setNewUserTeams(selected(event))} required>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select><small>Hold Command/Ctrl to choose multiple.</small></label>
-          <button className="primary" disabled={!teams.length || !newUserTeams.length}>Send invitation</button>
+          <Label htmlFor="invite-email">Email</Label><Input id="invite-email" type="email" value={email} onChange={event => setEmail(event.target.value)} required placeholder="name@company.com"/>
+          <Label htmlFor="invite-teams">Teams</Label><NativeSelect id="invite-teams" multiple value={newUserTeams} onChange={event => setNewUserTeams(selected(event))} required>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</NativeSelect><small>Hold Command/Ctrl to choose multiple.</small>
+          <Button type="submit" className="mt-4 w-full" disabled={!teams.length || !newUserTeams.length}>Send invitation</Button>
         </form>
         <div className="admin-list" aria-busy={usersLoading}>
-          <div className="admin-list-head"><UsersRound size={17}/><span>COGNITO IDENTITIES</span><span>TEAM MEMBERSHIP</span><span>ACCESS</span><span/></div>
+          <div className="admin-list-head"><span className="inline-flex items-center gap-2"><UsersRound size={17}/> COGNITO IDENTITIES</span><span>TEAM MEMBERSHIP</span><span>ACCESS</span><span/></div>
           {!usersLoading && !usersError && !users.length && <p className="notice">No identities yet.</p>}
           {users.map(user => <div className="admin-user" key={user.username}>
             <div className="identity-summary"><strong>{user.kind === 'agent' ? user.agent_name || 'Unmapped agent' : user.email || user.username}</strong><small>{user.kind} · {user.status.toLowerCase().replaceAll('_', ' ')}{user.security_test_mode ? ' · security test mode' : ''}{user.username === currentUsername ? ' · you' : ''}</small>{user.kind === 'agent' && <><code title="Cognito username">{user.username}</code><small>Agent ID: {user.agent_id || 'mapping unavailable'}</small><small>Created by: {user.created_by_email || user.created_by || 'unknown'}</small></>}</div>
-            <select multiple={user.kind === 'human'} aria-label={`Teams for ${user.agent_name || user.email || user.username}`} value={user.team_ids} onChange={event => edit(user.username, { team_ids: selected(event) })}>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select>
-            <div className="access-checks"><label><input type="checkbox" checked={user.admin} disabled={user.kind === 'agent' || user.username === currentUsername} onChange={event => edit(user.username, { admin: event.target.checked })}/> Admin</label><label><input type="checkbox" checked={user.enabled} disabled={user.username === currentUsername} onChange={event => edit(user.username, { enabled: event.target.checked })}/> Enabled</label></div>
-            <div className="row-actions"><button aria-label={`Save ${user.agent_name || user.email || user.username}`} disabled={!user.team_ids.length || (user.kind === 'agent' && user.team_ids.length !== 1)} onClick={() => saveUser(user)}><Save size={15}/></button><button className="danger" aria-label={`Delete ${user.email || user.username}`} disabled={user.kind === 'agent' || user.username === currentUsername} onClick={() => deleteUser(user)}><Trash2 size={15}/></button></div>
+            <NativeSelect multiple={user.kind === 'human'} aria-label={`Teams for ${user.agent_name || user.email || user.username}`} value={user.kind === 'human' ? user.team_ids : user.team_ids[0] ?? ''} onChange={event => edit(user.username, { team_ids: selected(event) })}>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</NativeSelect>
+            <div className="access-checks"><Label><Checkbox checked={user.admin} disabled={user.kind === 'agent' || user.username === currentUsername} onCheckedChange={checked => edit(user.username, { admin: checked === true })}/> Admin</Label><Label><Checkbox checked={user.enabled} disabled={user.username === currentUsername} onCheckedChange={checked => edit(user.username, { enabled: checked === true })}/> Enabled</Label></div>
+            <div className="row-actions"><Button variant="outline" size="icon-sm" aria-label={`Save ${user.agent_name || user.email || user.username}`} disabled={!user.team_ids.length || (user.kind === 'agent' && user.team_ids.length !== 1)} onClick={() => saveUser(user)}><Save size={15}/></Button><Button variant="outline" size="icon-sm" className="text-destructive" aria-label={`Delete ${user.email || user.username}`} disabled={user.kind === 'agent' || user.username === currentUsername} onClick={() => deleteUser(user)}><Trash2 size={15}/></Button></div>
           </div>)}
         </div>
-      </div> : <div className="admin-content">
-        <form className="admin-create" onSubmit={addTeam}><div><Plus size={20}/><h2>Create a team</h2><p>Each agent has one team. Humans may join several.</p></div><label>Team name<input value={teamName} onChange={event => setTeamName(event.target.value)} required placeholder="e.g. Product studio"/></label><button className="primary" disabled={!teamName.trim()}>Create team</button></form>
+      </div></TabsContent><TabsContent value="teams"><div className="admin-content">
+        <form className="admin-create" onSubmit={addTeam}><div><Plus size={20}/><h2>Create a team</h2><p>Each agent has one team. Humans may join several.</p></div><Label htmlFor="new-team-name">Team name</Label><Input id="new-team-name" value={teamName} onChange={event => setTeamName(event.target.value)} required placeholder="e.g. Product studio"/><Button type="submit" className="mt-4 w-full" disabled={!teamName.trim()}>Create team</Button></form>
         <div className="team-grid" aria-busy={teamsLoading}>
           {!teamsLoading && !teamsError && !teams.length && <p className="notice">No teams yet.</p>}
           {teams.map(team => <TeamCard team={team} key={team.id} onRun={run} onSave={saveTeam} onDelete={() => {
             setTeams(items => items.filter(item => item.id !== team.id));
             setNewUserTeams(ids => ids.filter(id => id !== team.id));
           }}/>)}</div>
-      </div>}
+      </div></TabsContent>
     </fieldset>
+    </Tabs>
+    <ConfirmationDialog confirmation={confirmation} onClose={() => setConfirmation(null)}/>
   </section>;
 }
 
@@ -191,14 +214,20 @@ function TeamCard({ team, onRun, onSave, onDelete }: {
   onSave: (team: Team) => void; onDelete: () => void;
 }) {
   const [name, setName] = useState(team.name);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => { setName(team.name); }, [team.name]);
-  return <article className="team-card"><div className="team-monogram">{team.name.charAt(0).toUpperCase()}</div><label>TEAM NAME<input value={name} onChange={event => setName(event.target.value)} maxLength={80}/></label><small>{team.id}</small><div>
-    <button disabled={!name.trim()} onClick={() => void onRun(async () => {
+  return <><Card className="team-card"><div className="team-monogram">{team.name.charAt(0).toUpperCase()}</div><Label htmlFor={`team-name-${team.id}`}>Team name</Label><Input id={`team-name-${team.id}`} value={name} onChange={event => setName(event.target.value)} maxLength={80}/><small>{team.id}</small><div>
+    <Button variant="outline" size="sm" disabled={!name.trim()} onClick={() => void onRun(async () => {
       const updated = await request<Team>(`/teams/${team.id}`, 'POST', { name: name.trim() });
       onSave(updated); setName(updated.name);
-    }, 'Team renamed.')}><Save size={14}/> Save</button>
-    <button className="danger" aria-label={`Delete ${team.name}`} onClick={() => confirm(`Delete ${team.name}?`) && void onRun(async () => {
+    }, 'Team renamed.')}><Save size={14}/> Save</Button>
+    <Button ref={deleteTrigger} variant="outline" size="icon-sm" className="text-destructive" aria-label={`Delete ${team.name}`} onClick={() => setDeleteOpen(true)}><Trash2 size={14}/></Button>
+  </div></Card><ConfirmationDialog onClose={() => setDeleteOpen(false)} confirmation={deleteOpen ? {
+    title: `Delete ${team.name}?`, description: 'This action cannot be undone. Teams with members or agents cannot be deleted.',
+    returnFocus: deleteTrigger.current,
+    actionLabel: 'Delete team', onConfirm: () => void onRun(async () => {
       await request(`/teams/${team.id}`, 'DELETE'); onDelete();
-    }, 'Team deleted.')}><Trash2 size={14}/></button>
-  </div></article>;
+    }, 'Team deleted.'),
+  } : null}/></>;
 }
