@@ -39,6 +39,7 @@ def read_messages(path):
 
 @pytest.fixture
 def session_storage(tmp_path, monkeypatch):
+    monkeypatch.setenv('AGENT_SANDBOX', 'bubblewrap')
     sub = str(uuid4())
     (tmp_path / sub).mkdir()
     (tmp_path / sub / 'workspace').mkdir()

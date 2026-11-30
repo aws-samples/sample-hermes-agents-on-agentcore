@@ -177,10 +177,18 @@ export class PortalStack extends Stack {
     // separate TransactWriteItems IAM action. GetItem reads agent metadata.
     table.grant(runtimeRole, 'dynamodb:GetItem', 'dynamodb:PutItem',
       'dynamodb:UpdateItem', 'dynamodb:ConditionCheckItem');
+    const platformVersion = this.node.tryGetContext('runtimePlatformVersion') as string | undefined;
+    if (platformVersion && !['V1', 'V2'].includes(platformVersion)) {
+      throw new Error('runtimePlatformVersion must be V1 or V2');
+    }
+    const sandbox = (this.node.tryGetContext('agentSandbox') as string | undefined) ?? 'box';
+    const profiling = [true, 'true'].includes(this.node.tryGetContext('snapshotProfiling'));
+    if (!['box', 'bubblewrap'].includes(sandbox)) throw new Error('agentSandbox must be box or bubblewrap');
     const runtime = new agentcore.CfnRuntime(this, 'Runtime', {
       agentRuntimeName: 'agent_sandbox_portal', roleArn: runtimeRole.roleArn,
       agentRuntimeArtifact: { containerConfiguration: { containerUri: runtimeImage.imageUri } },
       protocolConfiguration: 'HTTP',
+      platformVersion,
       authorizerConfiguration: { customJwtAuthorizer: {
         discoveryUrl: `${issuer}/.well-known/openid-configuration`, allowedClients: [agentClient.userPoolClientId],
       } },
@@ -192,6 +200,9 @@ export class PortalStack extends Stack {
       lifecycleConfiguration: { idleRuntimeSessionTimeout: 900, maxLifetime: 28800 },
       environmentVariables: { COGNITO_ISSUER: issuer, AGENT_CLIENT_ID: agentClient.userPoolClientId,
         AGENT_ROOT: '/mnt/agents', BEDROCK_MODEL_ID: modelId, MODEL_ALIAS: modelAlias,
+        AGENT_SANDBOX: sandbox, SNAPPROFILE: profiling ? '1' : '0', SNAPPROFILE_INVOCATIONS: '2',
+        SNAPSHOT_WARMUP: platformVersion === 'V2' && sandbox === 'box' ? '1' : '0',
+        SNAPSHOT_WARMUP_MB: '32',
         RUN_TABLE_NAME: runs.tableName, TABLE_NAME: table.tableName,
         AGENT_OBSERVABILITY_ENABLED: 'true', OTEL_SERVICE_NAME: 'agent-harness',
         OTEL_TRACES_EXPORTER: 'otlp', OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf',
@@ -247,9 +258,16 @@ export class PortalStack extends Stack {
       // replace the viewer Host with the execute-api origin's Host.
       originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
     };
+    // CloudFront OAC names are account-global. Include the region so the same
+    // stack can be deployed in multiple regions without a name collision.
+    const frontendAccess = new cloudfront.S3OriginAccessControl(this, 'FrontendAccess', {
+      originAccessControlName: `${this.stackName.slice(0, 36)}-${this.region}-frontend`,
+    });
     const distribution = new cloudfront.Distribution(this, 'Portal', {
       defaultRootObject: 'index.html',
-      defaultBehavior: { origin: origins.S3BucketOrigin.withOriginAccessControl(bucket),
+      defaultBehavior: { origin: origins.S3BucketOrigin.withOriginAccessControl(bucket, {
+        originAccessControl: frontendAccess,
+      }),
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS },
       additionalBehaviors: { '/api': apiBehavior, '/api/*': apiBehavior },
     });

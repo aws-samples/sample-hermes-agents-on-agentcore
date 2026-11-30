@@ -1,5 +1,6 @@
 """Hermes integration, imported and executed exclusively inside the sandbox."""
 
+import json
 import os
 import re
 import sqlite3
@@ -52,15 +53,43 @@ def tool_trace_fields(call_id, name):
 
 def configure_home(config):
     os.environ.update(HERMES_HOME=str(config.state), TERMINAL_ENV='local',
-                      TERMINAL_CWD=str(config.workspace), TERMINAL_HOME_MODE='profile')
+                      TERMINAL_CWD=str(config.workspace), TERMINAL_HOME_MODE='profile',
+                      HERMES_DISABLE_LAZY_INSTALLS='1')
+    if os.environ.get('SANDBOX_BACKEND') == 'box':
+        # Hermes runs native bash/Python, not Box's mediated Shell/Monty aliases.
+        # Native processes still inherit Box's filesystem and network containment.
+        os.environ['PATH'] = f'{config.state}/home/.local/bin:/opt/venv/bin:/usr/local/bin:/usr/bin:/bin'
+        os.environ['SHELL'] = '/usr/bin/bash'
     (config.state / 'skills').mkdir(exist_ok=True)
     (config.state / 'config.yaml').write_text(
         f'terminal:\n  backend: local\n  cwd: {config.workspace}\n  home_mode: profile\n'
         f'skills:\n  ledger: false\n  external_dirs:\n    - {config.shared_skills}\n'
-        f'  create_dir: {config.shared_skills}\n')
+        f'  create_dir: {config.shared_skills}\n'
+        # The portal labels conversations itself; auxiliary title calls add a
+        # model round trip at startup and can request a model the broker rejects.
+        'auxiliary:\n  title_generation:\n    enabled: false\n')
+    # Reuse the known public metadata already used by the repository's lifecycle
+    # benchmark. A fresh conversation should not block on models.dev discovery
+    # for the deployment's pinned model. Unknown/custom aliases retain discovery.
+    if config.model == 'claude-sonnet-4-6':
+        (config.state / 'models_dev_cache.json').write_text(json.dumps({
+            'anthropic': {'id': 'anthropic', 'name': 'Anthropic', 'models': {
+                config.model: {'id': config.model, 'name': 'Claude Sonnet 4.6',
+                               'limit': {'context': 200000, 'output': 64000}},
+            }},
+        }))
 
 
 class Adapter:
+    @staticmethod
+    def preload():
+        """Import immutable code only; never create an agent or open a user database."""
+        sys.path.insert(0, '/opt/hermes')
+        import hermes_state  # noqa: F401
+        import run_agent  # noqa: F401
+        from agent import conversation_loop, tool_executor  # noqa: F401
+        return ['/opt/hermes/compat_manifest.json']
+
     def __init__(self, config: AgentConfig, emit):
         self.config = config
         self.emit = emit
@@ -87,7 +116,8 @@ class Adapter:
                 enabled_toolsets=['terminal', 'file', 'skills', 'memory'],
                 quiet_mode=True, skip_background_review=True,
                 run_budget_seconds=config.run_budget_seconds, save_trajectories=False,
-                load_soul_identity=True, ephemeral_system_prompt=MEMORY_SCOPE_GUIDANCE,
+                load_soul_identity=True, ephemeral_system_prompt=MEMORY_SCOPE_GUIDANCE.replace(
+                    '/shared/agent', str(config.shared_agent)),
                 stream_delta_callback=self.stream_delta,
                 tool_start_callback=self.tool_start, tool_complete_callback=self.tool_complete,
                 step_callback=self.iteration, cwd=str(config.workspace),

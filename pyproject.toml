@@ -33,6 +33,7 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.ruff]
+extend-exclude = ["runtime/vendor/snapprofile.py"]
 line-length = 100
 target-version = "py312"
 

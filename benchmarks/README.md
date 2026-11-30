@@ -1,5 +1,11 @@
 # Hermes lifecycle benchmark
 
+> The results below are the original lifecycle study, not a benchmark of Strands
+> Box. The current runtime migration has a separate end-to-end harness:
+> [`box_coldstart.py`](box_coldstart.py). See
+> [the Box/cold-start guide](../docs/HERMES_BOX_MIGRATION.md) for commands, measured
+> results, and the distinction between worker startup and managed snapshot restore.
+
 Measured locally on Apple Silicon using the production ARM64 runtime image. The container ran
 with `--network none`; inference was served by a deterministic Anthropic-compatible loopback
 server. No AWS, Bedrock, or external API key was used. A minimal fresh models.dev cache and

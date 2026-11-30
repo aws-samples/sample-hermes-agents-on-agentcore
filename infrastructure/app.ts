@@ -35,7 +35,11 @@ if (app.node.tryGetContext('stage') === 'portal') {
     { id: 'AwsSolutions-SMG4', reason: 'CloudFront receives this origin-verify value only at deployment; rotate it by redeploying, not automatically.' },
   ]);
 } else {
-  const probe = new ProbeStack(app, 'AgentSandboxIsolationProbe', options);
+  const sandbox = app.node.tryGetContext('probeSandbox') ?? 'bubblewrap';
+  if (!['bubblewrap', 'box'].includes(sandbox)) throw new Error('Unknown probeSandbox');
+  const probe = new ProbeStack(app,
+    sandbox === 'box' ? 'AgentBoxIsolationProbe' : 'AgentSandboxIsolationProbe',
+    { ...options, sandbox });
   NagSuppressions.addStackSuppressions(probe, [
     { id: 'AwsSolutions-VPC7', reason: 'This disposable isolation probe omits VPC Flow Logs to avoid retaining network metadata.' },
     { id: 'AwsSolutions-IAM5', reason: 'The runtime role uses a scoped wildcard for generated runtime log groups.' },

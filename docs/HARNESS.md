@@ -1,5 +1,10 @@
 # Platform harness and agent adapters
 
+> **Sandbox migration:** new images use Strands Box by default. The detailed
+> bubblewrap launch/bridge sections in this document describe the explicit rollback
+> backend. See [HERMES_BOX_MIGRATION.md](HERMES_BOX_MIGRATION.md) for the current Box
+> launch, network policy, native tool grants and snapshot profiling/warming path.
+
 The [`runtime/`](../runtime/) directory is the **platform harness**. It is installed at
 `/app/runtime` in the container. The harness:
 

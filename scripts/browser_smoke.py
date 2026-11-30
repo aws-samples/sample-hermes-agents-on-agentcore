@@ -7,6 +7,7 @@ Retains test artifacts for inspection. Requires AWS credentials and Playwright C
 import argparse
 import json
 import secrets
+import time
 import uuid
 from pathlib import Path
 
@@ -43,8 +44,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stack', default='AgentSandboxPortal')
     parser.add_argument('--region', default='eu-west-1')
+    parser.add_argument('--profile')
+    parser.add_argument('--output', type=Path, default=Path('.deployment/browser-result.json'))
     args = parser.parse_args()
-    session = boto3.Session(region_name=args.region)
+    session = boto3.Session(profile_name=args.profile, region_name=args.region)
     config = Config(retries={'mode': 'adaptive', 'total_max_attempts': 3})
     cfn = session.client('cloudformation', config=config)
     cognito = session.client('cognito-idp', config=config)
@@ -57,6 +60,12 @@ def main():
     table_name = next(item['PhysicalResourceId'] for item in resources
                       if item['LogicalResourceId'] == 'MetadataBDB8F4DB')
     table = session.resource('dynamodb', config=config).Table(table_name)
+    try:
+        table.put_item(Item={'pk': 'TEAM#' + default_team, 'sk': 'TEAM', 'id': default_team,
+                             'name': 'Default team', 'created_at': int(time.time())},
+                       ConditionExpression='attribute_not_exists(pk)')
+    except table.meta.client.exceptions.ConditionalCheckFailedException:
+        pass
     suffix = uuid.uuid4().hex[:12]
     username, teammate, outsider = (prefix + suffix for prefix in ('smoke_admin_', 'smoke_team_', 'smoke_out_'))
     passwords = {name: 'Aa1!' + secrets.token_urlsafe(32) for name in (username, teammate, outsider)}
@@ -64,6 +73,7 @@ def main():
     table.put_item(Item={'pk': 'TEAM#' + isolated_team, 'sk': 'TEAM', 'id': isolated_team,
                          'name': 'Smoke isolated ' + suffix, 'created_at': 1})
     created_users = []
+    runtime_sessions = set()
     stage = 'create account'
     try:
         for name, teams, admin in ((username, [default_team], True),
@@ -84,9 +94,9 @@ def main():
             stage = 'create agent'
             page.get_by_role('button', name='Create agent', exact=True).click()
             dialog = page.get_by_role('dialog')
-            dialog.get_by_label('AGENT NAME').fill('Smoke research')
-            dialog.get_by_label('INPUT LIMIT').fill('4096')
-            dialog.get_by_label('MAX OUTPUT TOKENS').fill('4096')
+            dialog.get_by_label('Agent name').fill('Smoke research')
+            dialog.get_by_label('Input limit', exact=True).fill('4096')
+            dialog.get_by_label('Max output tokens').fill('4096')
             dialog.get_by_label('Security test mode').check()
             dialog.get_by_role('button', name='Create agent', exact=True).click()
             expect(dialog).not_to_be_visible(timeout=90000)
@@ -133,6 +143,7 @@ def main():
             active_conversation = max(conversations, key=lambda item: item['created_at'])
             key = {'pk': 'AGENT#' + agent['id'], 'sk': 'CONV#' + active_conversation['id']}
             runtime_session = table.get_item(Key=key, ConsistentRead=True)['Item']['runtime_session_id']
+            runtime_sessions.add(runtime_session)
             first_worker = table.get_item(Key=key, ConsistentRead=True)['Item']['last_worker_instance_id']
             composer.fill('Reply exactly SESSION_REUSED.')
             send.click()
@@ -148,12 +159,17 @@ def main():
                 'Read proof.txt from your current workspace using a tool and return its exact content.')
             page.get_by_role('button', name='Send message', exact=True).click()
             expect(page.locator('.message.assistant')).to_contain_text('persistence-canary-2026', timeout=330000)
+            for record in table.query(KeyConditionExpression='pk = :pk AND begins_with(sk, :sk)',
+                                      ExpressionAttributeValues={':pk': 'AGENT#' + agent['id'],
+                                                                 ':sk': 'CONV#'}).get('Items', []):
+                if record.get('runtime_session_id'):
+                    runtime_sessions.add(record['runtime_session_id'])
             stage = 'update input and output limits'
             page.get_by_role('button', name='Agent settings').click()
             settings = page.get_by_role('dialog')
-            settings.get_by_label('INPUT LIMIT').fill('1')
-            settings.get_by_label('UNIT').select_option('mb')
-            settings.get_by_label('MAX OUTPUT TOKENS').fill('0')
+            settings.get_by_label('Input limit', exact=True).fill('1')
+            settings.get_by_label('Unit', exact=True).select_option('mb')
+            settings.get_by_label('Max output tokens').fill('0')
             settings.get_by_role('button', name='Save settings').click()
             expect(settings).not_to_be_visible(timeout=60000)
             updated_agents = page.request.get(origin + '/api/agents').json()
@@ -218,7 +234,8 @@ def main():
                         'security_test_mode_injected': True,
                         'input_and_output_limits_created_and_updated': True,
                         'browser_errors': failures}
-            Path('.deployment/browser-result.json').write_text(json.dumps(evidence, indent=2) + '\n')
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(json.dumps(evidence, indent=2) + '\n')
             print(json.dumps(evidence, indent=2))
             browser.close()
     except (PlaywrightError, AssertionError, ValueError, KeyError, RuntimeError) as error:
@@ -227,9 +244,15 @@ def main():
             message = message.replace(password, '<redacted>')
         raise RuntimeError(stage + ': ' + message) from None
     finally:
-        for name in created_users:
-            cognito.admin_delete_user(UserPoolId=pool, Username=name)
-        table.delete_item(Key={'pk': 'TEAM#' + isolated_team, 'sk': 'TEAM'})
+        runtime = session.client('bedrock-agentcore', config=config)
+        try:
+            for runtime_session in runtime_sessions:
+                runtime.stop_runtime_session(agentRuntimeArn=outputs['RuntimeArn'],
+                                             runtimeSessionId=runtime_session)
+        finally:
+            for name in created_users:
+                cognito.admin_delete_user(UserPoolId=pool, Username=name)
+            table.delete_item(Key={'pk': 'TEAM#' + isolated_team, 'sk': 'TEAM'})
 
 
 if __name__ == '__main__':

@@ -30,6 +30,28 @@ test('deployment selects another agent adapter without replacing runtime or stor
   assert.throws(() => synth({ agentImplementation: '../escape' }), /agentImplementation/);
 });
 
+test('Box is the default and V2 enables bounded identity-free snapshot warming', () => {
+  const baseline = template.toJSON().Resources.Runtime.Properties;
+  assert.equal(baseline.EnvironmentVariables.AGENT_SANDBOX, 'box');
+  assert.equal(baseline.EnvironmentVariables.SNAPPROFILE, '0');
+  assert.equal(baseline.EnvironmentVariables.SNAPSHOT_WARMUP, '0');
+  const warmed = synth({ runtimePlatformVersion: 'V2' }).toJSON().Resources.Runtime.Properties;
+  assert.equal(warmed.PlatformVersion, 'V2');
+  assert.equal(warmed.EnvironmentVariables.SNAPSHOT_WARMUP, '1');
+  assert.equal(warmed.EnvironmentVariables.SNAPSHOT_WARMUP_MB, '32');
+  const rollback = synth({ runtimePlatformVersion: 'V2', agentSandbox: 'bubblewrap' })
+    .toJSON().Resources.Runtime.Properties;
+  assert.equal(rollback.EnvironmentVariables.SNAPSHOT_WARMUP, '0');
+  assert.throws(() => synth({ agentSandbox: 'uncontained' }), /agentSandbox/);
+  assert.throws(() => synth({ runtimePlatformVersion: 'unknown' }), /runtimePlatformVersion/);
+});
+
+test('frontend origin access control has an account-global region-specific name', () => {
+  template.hasResourceProperties('AWS::CloudFront::OriginAccessControl', {
+    OriginAccessControlConfig: Match.objectLike({ Name: 'PortalTest-eu-west-1-frontend' }),
+  });
+});
+
 const functions = Object.entries(template.findResources('AWS::Lambda::Function'));
 function handler(name: string) {
   const entry = functions.find(([, resource]) => resource.Properties.Handler === name);

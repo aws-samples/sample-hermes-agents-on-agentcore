@@ -1,5 +1,11 @@
 # Agent OpenTelemetry tracing
 
+> Box workers also report `agentcore.worker.sandbox=box` and
+> `agentcore.worker.startup_ms` on the bootstrap span. Optional `SNAPPROFILE=1`
+> diagnostic records are separate from these metadata-only traces: they include
+> file paths/process details, stay out of browser events, and are disabled by default.
+> See [HERMES_BOX_MIGRATION.md](HERMES_BOX_MIGRATION.md) for usage and limitations.
+
 The AgentCore runtime exports OpenTelemetry traces. For each run, they show where the time went:
 worker startup, model calls, tool calls, DynamoDB writes and the final commit. They also show token
 usage and how the run ended. They do **not** contain prompts, responses or tool data. This

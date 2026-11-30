@@ -8,7 +8,7 @@ import socketserver
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -157,3 +157,15 @@ def start_brokers(root: Path, bedrock, model_id: str, model_alias: str,
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
     return servers
+
+
+def start_model_broker(bedrock, model_id, model_alias, max_output_tokens=0):
+    """Loopback-only backend for Box's one exact synthetic model origin."""
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.daemon_threads = True
+    server.kind = 'model'
+    server.bedrock, server.model_id, server.model_alias = bedrock, model_id, model_alias
+    server.max_output_tokens = max_output_tokens
+    server.trace_context = telemetry.context.get_current()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server

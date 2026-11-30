@@ -1,8 +1,27 @@
 import { test } from 'node:test';
+import { doesNotMatch, match, throws } from 'node:assert/strict';
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { ProbeStack } from './probe-stack.js';
 import { SKIP_BUNDLING } from './portal-stack.test.js';
+
+test('Box probe has a separate runtime, scoped logs and no model permissions', () => {
+  const stack = new ProbeStack(new App(), 'BoxTest', {
+    env: { account: '123456789012', region: 'eu-west-1' }, sandbox: 'box',
+  });
+  const template = Template.fromStack(stack);
+  template.hasResourceProperties('AWS::BedrockAgentCore::Runtime', {
+    AgentRuntimeName: 'agent_box_isolation_probe',
+    ProtocolConfiguration: 'HTTP',
+  });
+  template.hasOutput('Sandbox', { Value: 'box' });
+  const policies = JSON.stringify(template.findResources('AWS::IAM::Policy'));
+  match(policies, /\/aws\/bedrock-agentcore\/runtimes\/agent_box_isolation_probe-\*/);
+  doesNotMatch(policies, /bedrock:InvokeModel/);
+  throws(() => new ProbeStack(new App(), 'Invalid', {
+    sandbox: 'unsafe' as 'box',
+  }), /Unknown probe sandbox/);
+});
 
 test('runtime uses VPC, native EFS and bounded sessions', () => {
   const stack = new ProbeStack(new App(), 'Test', {
