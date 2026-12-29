@@ -10,7 +10,7 @@
     "test:infra": "tsx --test infrastructure/probe-stack.test.ts"
   },
   "dependencies": {
-    "aws-cdk-lib": "^2.270.0",
+    "aws-cdk-lib": "^2.280.0",
     "constructs": "^10.4.2"
   },
   "devDependencies": {
